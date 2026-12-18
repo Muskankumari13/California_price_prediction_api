@@ -51,7 +51,16 @@ curl -X POST "http://127.0.0.1:8000/predict" \
 Example response:
 
 ```json
-TODO: paste the real response from your API here
+{
+  "status": "success",
+  "predicted_price_usd": 428004.27,
+  "predicted_price_k": 428,
+  "currency": "USD",
+  "estimated_range": {
+    "lower": 385203.84,
+    "upper": 470804.7
+  }
+}
 ```
 
 `estimated_range` is a simple ±10% band around the prediction, not a statistical confidence interval.
