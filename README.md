@@ -31,6 +31,8 @@ uvicorn main:app --reload
 
 Then open http://127.0.0.1:8000/docs.
 
+**Live demo:** http://3.25.151.232:8000/docs (hosted on AWS EC2)
+
 ## Example request
 
 ```bash
