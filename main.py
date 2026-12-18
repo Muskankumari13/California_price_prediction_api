@@ -1,10 +1,9 @@
 import io
-from operator import index
+from pathlib import Path
+
 import joblib
 import pandas as pd
-
-from pathlib import Path
-from fastapi import FastAPI, HTTPException , UploadFile, File
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -16,7 +15,7 @@ from pydantic import BaseModel, Field
 app = FastAPI(
     title="California House Price Prediction API",
     description="Predict California house prices using a trained Random Forest model.",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 
@@ -32,15 +31,20 @@ FEATURES_PATH = BASE_DIR / "House_model_columns.joblib"
 try:
     model = joblib.load(MODEL_PATH)
     features = joblib.load(FEATURES_PATH)
-
-    print("Model loaded successfully!")
-    print("Features loaded successfully!")
+    print("Model and features loaded successfully!")
 
 except FileNotFoundError as e:
     raise RuntimeError(f"Required model file not found: {e}")
 
 except Exception as e:
     raise RuntimeError(f"Error loading model: {e}")
+
+# Column names and order exactly as used during training:
+# MedInc, HouseAge, AveRooms, AveBedrms, Population, AveOccup, Latitude, Longitude
+FEATURES = list(features)
+
+# In the California housing dataset the target is in units of $100,000
+PRICE_UNIT_USD = 100_000
 
 
 # ==========================================
@@ -49,47 +53,14 @@ except Exception as e:
 
 class HouseInput(BaseModel):
 
-    medInc: float = Field(
-        gt=0,
-        description="Median income of neighborhood"
-    )
-
-    HouseAge: float = Field(
-        gt=0,
-        description="Age of the house"
-    )
-
-    AvgRooms: float = Field(
-        gt=0,
-        description="Average number of rooms per household"
-    )
-
-    AvgBedrms: float = Field(
-        gt=0,
-        description="Average number of bedrooms per household"
-    )
-
-    Population: float = Field(
-        gt=0,
-        description="Population of the neighborhood"
-    )
-
-    AvgOccup: float = Field(
-        gt=0,
-        description="Average number of occupants per household"
-    )
-
-    Latitude: float = Field(
-        gt=0,
-        le=90,
-        description="Latitude of house location"
-    )
-
-    Longitude: float = Field(
-        ge=-180,
-        le=180,
-        description="Longitude of house location"
-    )
+    medInc: float = Field(gt=0, description="Median income of neighborhood (in $10,000s)")
+    HouseAge: float = Field(gt=0, description="Median age of houses in the block")
+    AvgRooms: float = Field(gt=0, description="Average number of rooms per household")
+    AvgBedrms: float = Field(gt=0, description="Average number of bedrooms per household")
+    Population: float = Field(gt=0, description="Population of the block")
+    AvgOccup: float = Field(gt=0, description="Average number of occupants per household")
+    Latitude: float = Field(gt=0, le=90, description="Latitude of the block")
+    Longitude: float = Field(ge=-180, le=180, description="Longitude of the block")
 
 
 # ==========================================
@@ -98,12 +69,11 @@ class HouseInput(BaseModel):
 
 @app.get("/")
 def home():
-
     return {
         "message": "California House Price Prediction API",
         "status": "success",
         "endpoint": "Send POST request to /predict",
-        "documentation": "/docs"
+        "documentation": "/docs",
     }
 
 
@@ -113,131 +83,98 @@ def home():
 
 @app.get("/health")
 def health():
-
     return {
         "status": "success",
-        "model": "RandomForestRegressor",
+        "model": type(model).__name__,
         "model_loaded": model is not None,
-        "features": list(features),
-        "total_features": len(features)
+        "features": FEATURES,
+        "total_features": len(FEATURES),
     }
 
 
 # ==========================================
-# 6. HOUSE PRICE PREDICTION ENDPOINT
+# 6. SINGLE PREDICTION ENDPOINT
 # ==========================================
 
 @app.post("/predict")
 def predict(house: HouseInput):
-
     try:
-
-        # Convert user input into dictionary
-
-        input_values = {
-            "medinc": house.medInc,
-            "houseage": house.HouseAge,
-            "avgrooms": house.AvgRooms,
-            "averooms": house.AvgRooms,
-            "avgbedrms": house.AvgBedrms,
-            "avebedrms": house.AvgBedrms,
-            "population": house.Population,
-            "avgoccup": house.AvgOccup,
-            "aveoccup": house.AvgOccup,
-            "latitude": house.Latitude,
-            "longitude": house.Longitude
+        row = {
+            "MedInc": house.medInc,
+            "HouseAge": house.HouseAge,
+            "AveRooms": house.AvgRooms,
+            "AveBedrms": house.AvgBedrms,
+            "Population": house.Population,
+            "AveOccup": house.AvgOccup,
+            "Latitude": house.Latitude,
+            "Longitude": house.Longitude,
         }
 
-        # Match saved training feature names
-
-        normalized_values = {
-            key: value for key, value in input_values.items()
-        }
-
-        input_data = pd.DataFrame([{
-            feature: normalized_values[
-                str(feature).replace("_", "").lower()
-            ]
-            for feature in features
-        }])
-
-        # Generate prediction
+        # Select columns in the same order as training
+        input_data = pd.DataFrame([row])[FEATURES]
 
         prediction = float(model.predict(input_data)[0])
-
-        # Convert prediction into USD
-        # Assumes target was trained in thousands of USD
-
-        price_usd = prediction * 1000
+        price_usd = prediction * PRICE_UNIT_USD
 
         return {
             "status": "success",
             "predicted_price_usd": round(price_usd, 2),
-            "predicted_price_k": round(prediction, 2),
+            "predicted_price_k": round(price_usd / 1000, 2),
             "currency": "USD",
-
+            # Simple +/-10% band, not a statistical confidence interval
             "estimated_range": {
                 "lower": round(price_usd * 0.9, 2),
-                "upper": round(price_usd * 1.1, 2)
-            }
+                "upper": round(price_usd * 1.1, 2),
+            },
         }
 
-    except HTTPException:
-        raise
-
     except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Prediction failed: {str(e)}")
 
-        raise HTTPException(
-            status_code=500,
-            detail=f"Prediction failed: {str(e)}"
-        )
 
+# ==========================================
+# 7. BATCH PREDICTION FROM CSV
+# ==========================================
 
 @app.post("/predict_file")
 async def predict_file(file: UploadFile = File(...)):
-    if not file.filename.endswith(".csv"):
+    if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=400,
-            detail="Invalid file format. Please upload a CSV file."
+            detail="Invalid file format. Please upload a CSV file.",
         )
+
     contents = await file.read()
-    df = pd.read_csv(io.BytesIO(contents.decode("utf-8")))
-    reduried_column=[
-        "medInc",
-        "houseage",
-        "avgrooms",
-        "averooms",
-        "avgbedrms",
-        "avebedrms",
-        "population",
-        "avgoccup",
-        "aveoccup",
-        "latitude",
-        "longitude"
-    ]
-    
-    missing_columns = [col for col in reduried_column if col not in df.columns]
+
+    try:
+        df = pd.read_csv(io.BytesIO(contents))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the CSV file.")
+
+    if df.empty:
+        raise HTTPException(status_code=400, detail="Uploaded CSV file is empty.")
+
+    missing_columns = [col for col in FEATURES if col not in df.columns]
     if missing_columns:
         raise HTTPException(
             status_code=400,
-            detail=f"Missing required columns: {', '.join(missing_columns)}"
+            detail=f"Missing required columns: {', '.join(missing_columns)}",
         )
-    if len(df) == 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded CSV file is empty."
-        )
-        
+
     try:
-        predictions = model.predict(df[reduried_column])
-        output=df.to_csv(index=False)
-        return streaming_response(
+        predictions = model.predict(df[FEATURES])
+
+        result = df.copy()
+        result["predicted_price_usd"] = (predictions * PRICE_UNIT_USD).round(2)
+
+        output = result.to_csv(index=False)
+        return StreamingResponse(
             io.StringIO(output),
             media_type="text/csv",
-            headers={"Content-Disposition": f"attachment; filename={file.filename}"}
+            headers={
+                "Content-Disposition": f'attachment; filename="predictions_{file.filename}"'
+            },
         )
+
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"File prediction failed: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"File prediction failed: {str(e)}")
